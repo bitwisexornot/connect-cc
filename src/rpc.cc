@@ -332,7 +332,11 @@ asio::awaitable<UnaryResponse> Client::ExchangeFramedUnary(
   request.gzip = options.compress;
   request.headers = std::move(options.headers);
   request.deadline = options.transport.deadline;
-  auto headers = EncodeStreamingRequest(request);
+  StreamLimits limits{options.transport.max_body_bytes,
+                      options.transport.max_body_bytes,
+                      options.transport.max_metadata_bytes,
+                      options.max_application_metadata_bytes};
+  auto headers = EncodeStreamingRequest(request, limits);
   if (!headers.ok()) {
     response.status = headers.status();
     co_return response;
@@ -354,9 +358,6 @@ asio::awaitable<UnaryResponse> Client::ExchangeFramedUnary(
     response.status = {Code::kCanceled, "call canceled", {}};
     co_return response;
   }
-  StreamLimits limits{options.transport.max_body_bytes,
-                      options.transport.max_body_bytes,
-                      options.transport.max_metadata_bytes};
   auto stream = ConnectMessageStream::Client(*bytes.value(), request, limits);
   if (!stream.ok()) {
     response.status = stream.status();
@@ -411,7 +412,7 @@ asio::awaitable<Status> Server::HandleStream(
 asio::awaitable<Status> Server::HandleStreamWithHeaders(
     std::shared_ptr<ByteStream> transport, Metadata headers,
     StreamServerOptions options) const {
-  auto decoded = DecodeStreamingRequest(headers);
+  auto decoded = DecodeStreamingRequest(headers, options.limits);
   if (!decoded.ok()) {
     int http_status = 0;
     bool has_type = false;

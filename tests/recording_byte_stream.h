@@ -12,7 +12,7 @@
 
 namespace connectrpc::test {
 // Server-side adapter with a one-shot initial header block and an empty body.
-class RecordingByteStream final : public ByteStream {
+class RecordingByteStream : public ByteStream {
  public:
   RecordingByteStream(asio::any_io_executor executor, Metadata headers)
       : executor_(std::move(executor)), headers_(std::move(headers)) {}

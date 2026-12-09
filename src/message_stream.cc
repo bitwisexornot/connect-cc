@@ -174,10 +174,10 @@ asio::awaitable<Status> ConnectMessageStream::Impl::EnsureReadHeaders() {
   auto response =
       request_.protocol == Protocol::kGrpcWeb
           ? DecodeGrpcWebResponse(*headers.value(), request_.codec,
-                                  request_.accept_gzip)
+                                  request_.accept_gzip, limits_)
       : request_.protocol == Protocol::kGrpc
           ? DecodeGrpcResponse(*headers.value(), request_.codec,
-                               request_.accept_gzip)
+                               request_.accept_gzip, limits_)
           : DecodeStreamingResponse(*headers.value(), request_.codec,
                                     request_.accept_gzip);
   if (!response.ok()) {
@@ -240,7 +240,7 @@ asio::awaitable<Status> ConnectMessageStream::Impl::EnsureSendHeaders() {
   if (!error_.ok()) co_return error_;
   if (client_ || headers_sent_) co_return Status{};
   if (hooks_) hooks_->ResponseHeaders(response_.headers);
-  auto headers = EncodeStreamingResponse(response_);
+  auto headers = EncodeStreamingResponse(response_, send_limits_);
   if (!headers.ok()) co_return headers.status();
   Status sent = co_await transport_->SendHeaders(std::move(*headers.value()));
   if (!sent.ok()) co_return error_ = sent;
@@ -524,7 +524,7 @@ Result<std::shared_ptr<ConnectMessageStream>> ConnectMessageStream::Client(
     return Created(Status{Code::kUnimplemented,
                           "gRPC and bidirectional RPCs require HTTP/2",
                           {}});
-  auto valid = EncodeStreamingRequest(request);
+  auto valid = EncodeStreamingRequest(request, send_limits);
   if (!valid.ok()) return Created(valid.status());
   return Created(std::shared_ptr<ConnectMessageStream>(new ConnectMessageStream(
       std::make_shared<Impl>(std::move(transport), true, std::move(request),
@@ -552,7 +552,7 @@ Result<std::shared_ptr<ConnectMessageStream>> ConnectMessageStream::Server(
     return Created(Status{Code::kUnimplemented,
                           "gRPC and bidirectional RPCs require HTTP/2",
                           {}});
-  auto valid = EncodeStreamingResponse(response);
+  auto valid = EncodeStreamingResponse(response, send_limits);
   if (!valid.ok()) return Created(valid.status());
   return Created(std::shared_ptr<ConnectMessageStream>(new ConnectMessageStream(
       std::make_shared<Impl>(std::move(transport), false, std::move(request),

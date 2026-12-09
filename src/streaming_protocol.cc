@@ -53,13 +53,15 @@ Result<Codec> ParseStreamingContentType(std::string_view type) {
   return ParseUnaryContentType("application/" +
                                normalized.substr(kPrefix.size()));
 }
-Result<Metadata> EncodeStreamingRequest(const StreamingRequest& request) {
+Result<Metadata> EncodeStreamingRequest(const StreamingRequest& request,
+                                        const StreamLimits& limits) {
   if (request.protocol != Protocol::kGrpcWeb &&
       (request.text || request.accept_text))
     return Result<Metadata>(Invalid("text encoding requires gRPC-Web"));
   if (request.protocol == Protocol::kGrpcWeb)
-    return EncodeGrpcWebRequest(request);
-  if (request.protocol == Protocol::kGrpc) return EncodeGrpcRequest(request);
+    return EncodeGrpcWebRequest(request, limits);
+  if (request.protocol == Protocol::kGrpc)
+    return EncodeGrpcRequest(request, limits);
   if (request.protocol != Protocol::kConnect)
     return Result<Metadata>(
         {Code::kUnimplemented, "protocol not implemented", {}});
@@ -83,13 +85,14 @@ Result<Metadata> EncodeStreamingRequest(const StreamingRequest& request) {
   if (request.gzip) headers.emplace_back("connect-content-encoding", "gzip");
   return Result<Metadata>(std::move(headers));
 }
-Result<StreamingRequest> DecodeStreamingRequest(const Metadata& headers) {
+Result<StreamingRequest> DecodeStreamingRequest(const Metadata& headers,
+                                                const StreamLimits& limits) {
   auto type = Single(headers, "content-type");
   if (!type.ok()) return Result<StreamingRequest>(type.status());
   if (ParseGrpcWebContentType(*type.value()).ok())
-    return DecodeGrpcWebRequest(headers);
+    return DecodeGrpcWebRequest(headers, limits);
   if (ParseGrpcContentType(*type.value()).ok())
-    return DecodeGrpcRequest(headers);
+    return DecodeGrpcRequest(headers, limits);
   auto codec = ParseStreamingContentType(*type.value());
   if (!codec.ok()) return Result<StreamingRequest>(codec.status());
   auto gzip = Compression(headers);
@@ -120,12 +123,14 @@ Result<StreamingRequest> DecodeStreamingRequest(const Metadata& headers) {
   request.accept_gzip = internal_protocol::PrefersGzip(*accept.value());
   return Result<StreamingRequest>(std::move(request));
 }
-Result<Metadata> EncodeStreamingResponse(const StreamingResponse& response) {
+Result<Metadata> EncodeStreamingResponse(const StreamingResponse& response,
+                                         const StreamLimits& limits) {
   if (response.protocol != Protocol::kGrpcWeb && response.text)
     return Result<Metadata>(Invalid("text encoding requires gRPC-Web"));
   if (response.protocol == Protocol::kGrpcWeb)
-    return EncodeGrpcWebResponse(response);
-  if (response.protocol == Protocol::kGrpc) return EncodeGrpcResponse(response);
+    return EncodeGrpcWebResponse(response, limits);
+  if (response.protocol == Protocol::kGrpc)
+    return EncodeGrpcResponse(response, limits);
   if (response.protocol != Protocol::kConnect)
     return Result<Metadata>(
         {Code::kUnimplemented, "protocol not implemented", {}});

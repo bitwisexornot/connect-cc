@@ -57,6 +57,9 @@ struct StreamCallOptions {
   Protocol protocol = Protocol::kConnect;
   // Base64 request body and text response negotiation; requires kGrpcWeb.
   bool grpc_web_text = false;
+  // Optional transport metadata limit supplied to the exchange. By default,
+  // the exchange receives limits.max_metadata_bytes as before.
+  std::optional<size_t> max_wire_metadata_bytes = std::nullopt;
 };
 struct CallContext {
   Metadata headers;
@@ -331,11 +334,12 @@ asio::awaitable<Result<TypedStream<Input, Output>>> Client::OpenStream(
         interceptors, std::move(info), request.headers, hooks);
     if (!status.ok()) co_return fail(std::move(status));
   }
-  auto headers = EncodeStreamingRequest(request);
+  auto headers = EncodeStreamingRequest(request, options.send_limits);
   if (!headers.ok()) co_return fail(headers.status());
   TransportOptions transport;
   transport.deadline = options.deadline;
-  transport.max_metadata_bytes = options.limits.max_metadata_bytes;
+  transport.max_metadata_bytes = options.max_wire_metadata_bytes.value_or(
+      options.limits.max_metadata_bytes);
   auto bytes = co_await RunExchange(exchange, std::move(*headers.value()),
                                     transport);
   if (!bytes.ok()) co_return fail(bytes.status());

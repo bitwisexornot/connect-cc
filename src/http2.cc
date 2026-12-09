@@ -47,8 +47,9 @@ struct Http2Session::Impl {
     if (stream.failed) return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
     if (name_len > self.max_metadata - stream.metadata_bytes ||
         value_len > self.max_metadata - stream.metadata_bytes - name_len) {
-      self.Fail(frame->hd.stream_id,
-                {Code::kResourceExhausted, "metadata exceeds limit", {}});
+      self.Fail(
+          frame->hd.stream_id,
+          {Code::kResourceExhausted, "HTTP/2 wire metadata exceeds limit", {}});
       return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
     }
     stream.metadata_bytes += name_len + value_len;
@@ -138,7 +139,8 @@ Status ValidateMetadata(const Metadata& metadata, size_t limit) {
   for (const auto& [name, value] : metadata) {
     if (name.size() > limit - total ||
         value.size() > limit - total - name.size()) {
-      return {Code::kResourceExhausted, "metadata exceeds limit", {}};
+      return {
+          Code::kResourceExhausted, "HTTP/2 wire metadata exceeds limit", {}};
     }
     if (!nghttp2_check_header_name(
             reinterpret_cast<const uint8_t*>(name.data()), name.size()) ||

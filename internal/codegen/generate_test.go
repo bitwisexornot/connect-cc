@@ -82,6 +82,52 @@ func TestGenerateRejectsUnsupportedInputs(t *testing.T) {
 	}
 }
 
+func TestGeneratedBindingNames(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		secondPackage string
+		secondService string
+		want          string
+	}{
+		{"escaped package", "example.class_", "Echo", "example::class_::EchoClient"},
+		{"registration and type", "example.class", "RegisterEcho", "example::class_::RegisterEchoHandler"},
+		{"nested namespace", "example.class.EchoClient.child", "Other", "example::class_::EchoClient"},
+		{"distinct bindings", "example.class_", "Other", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			first := &descriptorpb.FileDescriptorProto{
+				Name:    proto.String("first.proto"),
+				Package: proto.String("example.class"),
+				Syntax:  proto.String("proto3"),
+				Service: []*descriptorpb.ServiceDescriptorProto{{Name: proto.String("Echo")}},
+			}
+			second := &descriptorpb.FileDescriptorProto{
+				Name:    proto.String("second.proto"),
+				Package: proto.String(tt.secondPackage),
+				Syntax:  proto.String("proto3"),
+				Service: []*descriptorpb.ServiceDescriptorProto{{Name: proto.String(tt.secondService)}},
+			}
+			for _, files := range [][]*descriptorpb.FileDescriptorProto{{first, second}, {second, first}} {
+				request := &pluginpb.CodeGeneratorRequest{
+					FileToGenerate: []string{files[0].GetName(), files[1].GetName()},
+					ProtoFile:      files,
+				}
+				response, err := Generate(request)
+				if tt.want == "" {
+					if err != nil || len(response.GetFile()) != 4 {
+						t.Fatalf("Generate() = %v, %v, want four output files", response, err)
+					}
+					continue
+				}
+				if err == nil || !strings.Contains(err.Error(), tt.want) || !strings.Contains(err.Error(), "first.proto") || !strings.Contains(err.Error(), "second.proto") || response != nil {
+					t.Fatalf("Generate() = %v, %v, want collision for %q with both paths", response, err, tt.want)
+				}
+			}
+		})
+	}
+}
+
 func TestStreamingShapesGenerate(t *testing.T) {
 	for _, tt := range []struct {
 		name           string
@@ -231,7 +277,7 @@ func TestGenerateIdempotency(t *testing.T) {
 }
 
 func TestEditions(t *testing.T) {
-	for _, edition := range []descriptorpb.Edition{descriptorpb.Edition_EDITION_2023, descriptorpb.Edition_EDITION_2024, descriptorpb.Edition_EDITION_UNKNOWN, descriptorpb.Edition(1002)} {
+	for _, edition := range []descriptorpb.Edition{descriptorpb.Edition_EDITION_2023, descriptorpb.Edition_EDITION_2024, descriptorpb.Edition_EDITION_UNKNOWN, descriptorpb.Edition_EDITION_2026} {
 		t.Run(edition.String(), func(t *testing.T) {
 			t.Parallel()
 			request := fixture(t)
