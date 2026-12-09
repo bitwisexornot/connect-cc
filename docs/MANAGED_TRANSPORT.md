@@ -34,6 +34,9 @@ connection tasks. Destruction requests cancellation; it cannot synchronously
 join asynchronous work. Keep the executor running until `Close` returns.
 Server listeners and handler lifetimes remain application-owned.
 
+A second `Close` during shutdown returns `failed_precondition`. After
+shutdown completes, a later `Close` returns the stored shutdown result.
+
 ## Connection policy
 
 | Setting | Default | Behavior |

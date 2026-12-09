@@ -12,6 +12,7 @@
 #include "connectrpc/streaming_protocol.h"
 #include "google/protobuf/wrappers.pb.h"
 #include "gtest/gtest.h"
+#include "recording_byte_stream.h"
 
 namespace connectrpc {
 namespace {
@@ -411,6 +412,54 @@ TEST(Rpc, TypedHttp2Loopback) {
                  });
   loop.run();
   EXPECT_TRUE(done);
+}
+TEST(Rpc, RoutesStreamingWithOneHeaderReadAndSaturatesCompletionDeadline) {
+  asio::io_context loop;
+  Server server;
+  StreamingRequest request;
+  request.procedure = "/test.Service/Missing";
+  auto headers = EncodeStreamingRequest(request);
+  ASSERT_TRUE(headers.ok());
+  auto stream = std::make_shared<test::RecordingByteStream>(
+      loop.get_executor(), std::move(*headers.value()));
+  StreamServerOptions options;
+  options.completion_timeout = (std::chrono::milliseconds::max)();
+
+  bool done = false;
+  asio::co_spawn(loop, server.HandleHttpStream(stream, options),
+                 [&](auto exception, Status status) {
+                   EXPECT_FALSE(exception);
+                   EXPECT_TRUE(status.ok()) << status.message;
+                   done = true;
+                 });
+  loop.run();
+  EXPECT_TRUE(done);
+  EXPECT_EQ(stream->header_reads, 1u);
+  EXPECT_EQ(stream->deadline, (std::chrono::steady_clock::time_point::max)());
+  EXPECT_FALSE(stream->response.body.empty());
+}
+TEST(Rpc, RejectionAbortsWhenCompletionDeadlineCannotBeInstalled) {
+  asio::io_context loop;
+  Server server;
+  Metadata headers{{":method", "GET"},
+                   {":path", "/test.Service/Missing"},
+                   {"content-type", "application/connect+proto"}};
+  auto stream = std::make_shared<test::RecordingByteStream>(loop.get_executor(),
+                                                            std::move(headers));
+  stream->deadline_status = {Code::kUnavailable, "deadline setup failed", {}};
+
+  bool done = false;
+  asio::co_spawn(loop, server.HandleStream(stream),
+                 [&](auto exception, Status status) {
+                   EXPECT_FALSE(exception);
+                   EXPECT_EQ(status.code, stream->deadline_status.code);
+                   EXPECT_EQ(status.message, stream->deadline_status.message);
+                   done = true;
+                 });
+  loop.run();
+  EXPECT_TRUE(done);
+  EXPECT_TRUE(stream->canceled);
+  EXPECT_TRUE(stream->response.headers.empty());
 }
 }  // namespace
 }  // namespace connectrpc

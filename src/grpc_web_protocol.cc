@@ -45,6 +45,10 @@ bool Token(std::string_view name) {
   }
   return true;
 }
+bool Base64Digit(char c) {
+  return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+         (c >= '0' && c <= '9') || c == '+' || c == '/';
+}
 }  // namespace
 Result<GrpcWebContentType> ParseGrpcWebContentType(std::string_view type) {
   std::string normalized =
@@ -158,19 +162,38 @@ Result<StreamCompletion> DecodeGrpcWebTrailers(std::string_view payload,
 Result<std::string> GrpcWebTextDecoder::Read(std::string_view bytes) {
   if (!error_.ok()) return Result<std::string>(error_);
   std::string output;
-  for (char c : bytes) {
-    if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-          (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '='))
+  std::string decoded;
+  auto append = [&](std::string_view input) {
+    if (output.empty()) return absl::Base64Unescape(input, &output);
+    if (!absl::Base64Unescape(input, &decoded)) return false;
+    output.append(decoded);
+    return true;
+  };
+  while (!bytes.empty()) {
+    if (quartet_.empty() && bytes.size() >= 4) {
+      // Decode complete unpadded quartets together. A padded quartet ends
+      // just one segment, so process its padding before starting a new run.
+      size_t count = 0;
+      while (count < bytes.size() && Base64Digit(bytes[count])) ++count;
+      count -= count % 4;
+      if (count != 0) {
+        if (!append(bytes.substr(0, count)))
+          return Result<std::string>(
+              error_ = Invalid("invalid gRPC-Web base64 padding"));
+        bytes.remove_prefix(count);
+        continue;
+      }
+    }
+    char c = bytes.front();
+    bytes.remove_prefix(1);
+    if (!Base64Digit(c) && c != '=')
       return Result<std::string>(error_ = Invalid("invalid gRPC-Web base64"));
     quartet_.push_back(c);
     if (quartet_.size() != 4) continue;
-    std::string decoded;
     if (quartet_[0] == '=' || quartet_[1] == '=' ||
-        (quartet_[2] == '=' && quartet_[3] != '=') ||
-        !absl::Base64Unescape(quartet_, &decoded))
+        (quartet_[2] == '=' && quartet_[3] != '=') || !append(quartet_))
       return Result<std::string>(
           error_ = Invalid("invalid gRPC-Web base64 padding"));
-    output += decoded;
     quartet_.clear();
   }
   return Result<std::string>(std::move(output));

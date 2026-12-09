@@ -73,6 +73,7 @@ Handlers doing arbitrary blocking work still cannot be forcibly interrupted.
 `StreamServerOptions::completion_timeout` defaults to five seconds and bounds
 response flushing after the handler has joined. This permits a deadline terminal
 to be sent after the request deadline while bounding waits for peer flow control.
+Very large completion timeouts saturate at the steady clock's maximum deadline.
 `StreamServerOptions::limits` bounds incoming requests and `send_limits` bounds
 outgoing responses, so small request limits do not restrict larger responses.
 

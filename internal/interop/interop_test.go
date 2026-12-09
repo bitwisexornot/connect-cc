@@ -102,7 +102,9 @@ func TestGoClientAgainstCppServer(t *testing.T) {
 	// Always reap the helper, including assertion failures and startup timeouts.
 	defer func() {
 		cancel()
-		_ = cmd.Wait()
+		if cmd.ProcessState == nil {
+			_ = cmd.Wait()
+		}
 	}()
 	scanner := bufio.NewScanner(stdout)
 	if !scanner.Scan() {

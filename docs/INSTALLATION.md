@@ -6,7 +6,7 @@ prefix, then generate and build independent projects without copying this repo.
 The CLI remembers the dependency/toolchain paths used to build the SDK.
 
 This is an independent, pre-release project. Distribution currently uses a
-source checkout; GitHub access is required while the repository is private.
+source checkout.
 There is no public registry package or stable binary ABI promise. Pin a source
 revision and dependency baseline in reproducible builds.
 
@@ -54,7 +54,8 @@ connectcpp doctor
 ```
 
 Setup builds the runtime and tools, installs the CMake package and headers, and
-records build dependency paths in `PREFIX/share/connectcpp/sdk.json`. It does not
+publishes build dependency paths in `PREFIX/share/connectcpp/sdk.json` after the
+installation succeeds. It does not
 edit shell startup files, install system packages, or fetch unpinned code. Run the
 same bootstrap command from an updated checkout to upgrade; on Windows do this
 with `go run` or `install.ps1` so the installed executable is not running while
@@ -132,7 +133,10 @@ when the installed SDK uses Lite; see [PROTOBUF_LITE.md](PROTOBUF_LITE.md).
 
 For manual CMake use, set `CMAKE_PREFIX_PATH` to the SDK prefix and dependency
 prefixes (or use the matching vcpkg/Conan toolchain). The generator is found in
-the SDK's `bin`; override `CONNECTCPP_PROTOC_GEN` for a separate host generator.
+the SDK's tool directory before other search paths. Set `CONNECTCPP_PROTOC_GEN`
+to use a separate host generator. An SDK installed without the tools searches
+the normal CMake program paths. To discard a cached generator path from an
+older SDK, pass `-UCONNECTCPP_PROTOC_GEN` when reconfiguring the consumer.
 The CLI's `sdk.json` records the equivalent dependency arguments for inspection.
 
 The Go module path is `github.com/happenings-dk/connect-cc`. In environments with

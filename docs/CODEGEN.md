@@ -56,8 +56,11 @@ flushing and cleanup. A stream must not survive its handler. Call
 `SendHeaders(metadata)` before the first response write to set leading metadata.
 For client streaming, response headers can be returned in `Response` instead.
 
-C++ keywords receive a trailing underscore. Method names that collide with
-another generated identifier gain `Rpc` suffixes until unique. Reserved C++
+C++ keywords and the `assert` and `NULL` macros receive a trailing underscore.
+Message references use the C++ Protobuf generator's spelling, including
+escapes of enclosing message names and collisions with Protobuf methods.
+Method names that collide with another generated identifier gain `Rpc`
+suffixes until unique. Reserved C++
 underscore patterns are encoded as `Rpc_` followed by hexadecimal name bytes.
 Wire procedure names always preserve the exact original Protobuf names.
 Include guards have a path digest so files such as `foo-bar.proto` and

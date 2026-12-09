@@ -46,7 +46,8 @@ std::string Lower(std::string_view text) {
     if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
   return result;
 }
-Result<std::string> Single(const Metadata& headers, std::string_view key) {
+Result<std::string> Single(const Metadata& headers, std::string_view key,
+                           bool allow_empty) {
   std::string value;
   bool seen = false;
   for (const auto& [name, entry] : headers) {
@@ -56,6 +57,8 @@ Result<std::string> Single(const Metadata& headers, std::string_view key) {
     value = entry;
     seen = true;
   }
+  if (seen && value.empty() && !allow_empty)
+    return Result<std::string>(Invalid("empty " + std::string(key)));
   return Result<std::string>(std::move(value));
 }
 Result<Codec> ContentType(std::string_view input) {
@@ -224,7 +227,8 @@ Code CodeFromHttpStatus(int status) {
       return Code::kUnknown;
   }
 }
-Result<std::string> EncodeError(const Status& status) {
+namespace internal_json {
+Value EncodeErrorValue(const Status& status) {
   auto object = internal_json::Value::Object();
   auto& fields = object.object;
   fields["code"] =
@@ -241,14 +245,12 @@ Result<std::string> EncodeError(const Status& status) {
     entry.object["value"] = internal_json::Value::String(std::move(encoded));
     fields["details"].array.push_back(std::move(entry));
   }
-  return internal_json::Encode(object);
+  return object;
 }
-Result<DecodedError> DecodeError(std::string_view json, Code fallback_code) {
-  auto object = internal_json::Parse(json);
-  if (!object.ok() ||
-      object.value()->kind != internal_json::Value::Kind::kObject)
+Result<DecodedError> DecodeErrorValue(const Value& value, Code fallback_code) {
+  if (value.kind != internal_json::Value::Kind::kObject)
     return Result<DecodedError>(Invalid("malformed error JSON"));
-  const auto& fields = object.value()->object;
+  const auto& fields = value.object;
   auto code = fields.find("code");
   Status status{fallback_code, "", {}};
   if (code != fields.end() &&
@@ -285,6 +287,16 @@ Result<DecodedError> DecodeError(std::string_view json, Code fallback_code) {
     }
   }
   return Result<DecodedError>(DecodedError{std::move(status)});
+}
+}  // namespace internal_json
+Result<std::string> EncodeError(const Status& status) {
+  return internal_json::Encode(internal_json::EncodeErrorValue(status));
+}
+Result<DecodedError> DecodeError(std::string_view json, Code fallback_code) {
+  auto object = internal_json::Parse(json);
+  if (!object.ok())
+    return Result<DecodedError>(Invalid("malformed error JSON"));
+  return internal_json::DecodeErrorValue(*object.value(), fallback_code);
 }
 Result<HttpMessage> EncodeUnaryRequest(std::string procedure,
                                        std::string payload,

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -75,6 +76,79 @@ func TestCachePreservesPaths(t *testing.T) {
 	want := []string{"-DCMAKE_CXX_COMPILER=C:/Program Files/compiler/bin/cl.exe", "-DCMAKE_PREFIX_PATH=/a path;/another", "-DCMAKE_TOOLCHAIN_FILE=/tool chain/vcpkg.cmake", "-DVCPKG_INSTALLED_DIR=/deps"}
 	if strings.Join(config.CMakeArgs, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("cache arguments = %q, want %q", config.CMakeArgs, want)
+	}
+}
+
+func TestStageSDKLeavesPublishedMetadataIntact(t *testing.T) {
+	t.Parallel()
+	prefix := t.TempDir()
+	published, err := stageSDK(prefix, sdk{Format: 1, Configuration: "Release"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(published, metadataPath(prefix)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(metadataPath(prefix), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	staged, err := stageSDK(prefix, sdk{Format: 1, Configuration: "Debug"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(staged)
+	if filepath.Dir(staged) != filepath.Dir(metadataPath(prefix)) {
+		t.Fatalf("staged SDK metadata is outside the publication directory: %s", staged)
+	}
+	config, err := loadSDK(prefix)
+	if err != nil || config.Configuration != "Release" {
+		t.Fatalf("before publication, got configuration %q and error %v", config.Configuration, err)
+	}
+	if err := os.Rename(staged, metadataPath(prefix)); err != nil {
+		t.Fatal(err)
+	}
+	config, err = loadSDK(prefix)
+	if err != nil || config.Configuration != "Debug" {
+		t.Fatalf("after publication, got configuration %q and error %v", config.Configuration, err)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(metadataPath(prefix))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Errorf("published SDK metadata mode = %o, want 600", info.Mode().Perm())
+		}
+	}
+}
+
+func TestExplicitPathsWithoutHomeDirectory(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+	t.Setenv("CONNECTCPP_ROOT", "")
+	for _, args := range [][]string{
+		{"setup", "--help"}, {"build", "--help"}, {"doctor", "--help"},
+		{"skill", "install", "--help"},
+	} {
+		if err := Run(t.Context(), args, io.Discard, io.Discard); err != nil {
+			t.Errorf("Run(%q): %v", args, err)
+		}
+	}
+	prefix := t.TempDir()
+	for _, args := range [][]string{
+		{"setup", "--prefix", prefix, "--source", t.TempDir()},
+		{"build", "--prefix", prefix}, {"doctor", "--prefix", prefix},
+	} {
+		if err := Run(t.Context(), args, io.Discard, io.Discard); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("Run(%q): got %v, want missing source or SDK file", args, err)
+		}
+	}
+	dir := filepath.Join(prefix, "skill")
+	if err := Run(t.Context(), []string{"skill", "install", "--dir", dir}, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "SKILL.md")); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -153,13 +153,15 @@ Result<Clock::time_point> DecodeGrpcTimeout(std::string_view timeout) {
 Result<Codec> ParseGrpcContentType(std::string_view type) {
   std::string normalized =
       internal_protocol::Lower(internal_protocol::Trim(type));
-  constexpr std::string_view kPrefix = "application/grpc";
-  if (normalized == kPrefix) return Result<Codec>(Codec::kProtobuf);
-  if (!normalized.starts_with(std::string(kPrefix) + "+"))
+  std::string_view media(normalized);
+  media = internal_protocol::Trim(media.substr(0, media.find(';')));
+  if (media == "application/grpc") return Result<Codec>(Codec::kProtobuf);
+  constexpr std::string_view kPrefix = "application/grpc+";
+  if (!media.starts_with(kPrefix))
     return Result<Codec>(
         {Code::kUnimplemented, "unsupported gRPC content type", {}});
   return ParseUnaryContentType("application/" +
-                               normalized.substr(kPrefix.size() + 1));
+                               normalized.substr(kPrefix.size()));
 }
 Result<Metadata> EncodeGrpcRequest(const StreamingRequest& request) {
   Status valid = internal_protocol::ValidateMetadata(request.headers);
@@ -185,7 +187,7 @@ Result<StreamingRequest> DecodeGrpcRequest(const Metadata& headers) {
   auto method = Single(headers, ":method");
   auto path = Single(headers, ":path");
   auto type = Single(headers, "content-type");
-  auto timeout = Single(headers, "grpc-timeout");
+  auto timeout = Single(headers, "grpc-timeout", /*allow_empty=*/false);
   auto accept = Single(headers, "grpc-accept-encoding");
   for (const auto* field : {&method, &path, &type, &timeout, &accept})
     if (!field->ok()) return RequestResult(field->status());
@@ -321,15 +323,15 @@ Result<StreamCompletion> DecodeGrpcTrailers(const Metadata& trailers,
   auto details = Single(trailers, "grpc-status-details-bin");
   if (!code_text.ok() || !message.ok() || !details.ok())
     return CompletionResult(Internal("duplicate gRPC status field"));
-  if (code_text.value()->empty())
+  const auto& text = *code_text.value();
+  if (text.empty())
     return CompletionResult(Status{Code::kUnknown, "missing grpc-status", {}});
   int code = 0;
-  auto parsed = std::from_chars(
-      code_text.value()->data(),
-      code_text.value()->data() + code_text.value()->size(), code);
-  if (parsed.ec != std::errc{} ||
-      parsed.ptr != code_text.value()->data() + code_text.value()->size() ||
-      code < 0 || code > 16)
+  const auto end = text.data() + text.size();
+  auto parsed = std::from_chars(text.data(), end, code);
+  // Status is an unsigned ASCII decimal value without leading zeros.
+  if (text.front() == '-' || (text.front() == '0' && text.size() > 1) ||
+      parsed.ec != std::errc{} || parsed.ptr != end || code > 16)
     return CompletionResult(Status{Code::kUnknown, "invalid grpc-status", {}});
   StreamCompletion completion;
   completion.status.code = static_cast<Code>(code);

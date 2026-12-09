@@ -178,13 +178,8 @@ Result<std::string> EncodeEndStream(const StreamCompletion& completion,
   if (!valid.ok()) return Result<std::string>(valid);
   auto object = internal_json::Value::Object();
   auto& fields = object.object;
-  if (!completion.status.ok()) {
-    auto error = EncodeError(completion.status);
-    if (!error.ok()) return error;
-    auto parsed = internal_json::Parse(*error.value());
-    if (!parsed.ok()) return Result<std::string>(parsed.status());
-    fields["error"] = std::move(*parsed.value());
-  }
+  if (!completion.status.ok())
+    fields["error"] = internal_json::EncodeErrorValue(completion.status);
   if (!completion.trailers.empty())
     fields["metadata"] = internal_json::Value::Object();
   for (const auto& [name, value] : completion.trailers) {
@@ -216,9 +211,8 @@ Result<StreamCompletion> DecodeEndStream(std::string_view payload,
       return Result<StreamCompletion>(Invalid("invalid terminal error"));
     // The official suite requires tolerant reads: absent/null codes map to
     // unknown while retaining message and details. Writers always emit a code.
-    auto encoded = internal_json::Encode(error->second);
-    if (!encoded.ok()) return Result<StreamCompletion>(encoded.status());
-    auto decoded = DecodeError(*encoded.value());
+    auto decoded =
+        internal_json::DecodeErrorValue(error->second, Code::kUnknown);
     if (!decoded.ok()) return Result<StreamCompletion>(decoded.status());
     completion.status = std::move(decoded.value()->status);
   }

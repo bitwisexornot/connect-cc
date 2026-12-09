@@ -3,6 +3,7 @@ package tool
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -46,6 +47,14 @@ func defaultPrefix() (string, error) {
 	}
 	return filepath.Join(home, ".local"), nil
 }
+
+func sdkPrefix(prefix string) (string, error) {
+	if prefix != "" {
+		return filepath.Abs(prefix)
+	}
+	return defaultPrefix()
+}
+
 func metadataPath(prefix string) string {
 	return filepath.Join(prefix, "share", "connectcpp", "sdk.json")
 }
@@ -61,14 +70,10 @@ func run(ctx context.Context, out, errOut io.Writer, name string, args ...string
 }
 
 func setup(ctx context.Context, args []string, out, errOut io.Writer) error {
-	prefix, err := defaultPrefix()
-	if err != nil {
-		return err
-	}
 	flags := flag.NewFlagSet("setup", flag.ContinueOnError)
 	flags.SetOutput(errOut)
 	source := flags.String("source", ".", "Connect C++ source checkout")
-	flags.StringVar(&prefix, "prefix", prefix, "SDK installation prefix")
+	prefixFlag := flags.String("prefix", "", "SDK installation prefix (default installed SDK or ~/.local)")
 	buildDir := flags.String("build-dir", "", "CMake build directory (default SOURCE/build/sdk)")
 	configuration := flags.String("config", "Release", "SDK build configuration")
 	var extra arguments
@@ -79,7 +84,7 @@ func setup(ctx context.Context, args []string, out, errOut io.Writer) error {
 	if flags.NArg() != 0 {
 		return errors.New("setup accepts flags only")
 	}
-	prefix, err = filepath.Abs(prefix)
+	prefix, err := sdkPrefix(*prefixFlag)
 	if err != nil {
 		return err
 	}
@@ -116,27 +121,51 @@ func setup(ctx context.Context, args []string, out, errOut io.Writer) error {
 	if err := run(ctx, out, errOut, "cmake", "--build", *buildDir, "--config", *configuration, "--parallel", "3"); err != nil {
 		return err
 	}
-	if err := run(ctx, out, errOut, "cmake", "--install", *buildDir, "--config", *configuration, "--prefix", prefix); err != nil {
-		return err
-	}
 	config, err := readCache(filepath.Join(*buildDir, "CMakeCache.txt"))
 	if err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(config, "", "  ")
+	staged, err := stageSDK(prefix, config)
 	if err != nil {
 		return err
 	}
-	path := metadataPath(prefix)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	defer os.Remove(staged)
+	if err := run(ctx, out, errOut, "cmake", "--install", *buildDir, "--config", *configuration, "--prefix", prefix); err != nil {
 		return err
 	}
-	// Publish metadata only after the install succeeds.
-	if err := os.WriteFile(path, append(data, '\n'), 0o644); err != nil {
-		return err
+	// A failed build or install leaves the previous SDK metadata visible.
+	if err := os.Rename(staged, metadataPath(prefix)); err != nil {
+		return fmt.Errorf("publish SDK metadata: %w", err)
 	}
 	_, err = fmt.Fprintf(out, "SDK installed in %s\nAdd %s to PATH. Then: connectcpp new hello; cd hello; connectcpp build\n", prefix, filepath.Join(prefix, "bin"))
 	return err
+}
+
+func stageSDK(prefix string, config sdk) (string, error) {
+	data, err := json.MarshalIndent(config, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	path := metadataPath(prefix)
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("create SDK metadata directory: %w", err)
+	}
+	mode := os.FileMode(0o644)
+	if current, err := os.Stat(path); err == nil {
+		mode = current.Mode().Perm()
+	}
+	staged := filepath.Join(dir, ".sdk-"+rand.Text()+".json")
+	file, err := os.OpenFile(staged, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return "", fmt.Errorf("stage SDK metadata: %w", err)
+	}
+	_, writeErr := file.Write(append(data, '\n'))
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		_ = os.Remove(staged)
+		return "", fmt.Errorf("stage SDK metadata: %w", err)
+	}
+	return staged, nil
 }
 
 func readCache(path string) (sdk, error) {
@@ -187,13 +216,9 @@ func loadSDK(prefix string) (sdk, error) {
 }
 
 func build(ctx context.Context, args []string, out, errOut io.Writer) error {
-	prefix, err := defaultPrefix()
-	if err != nil {
-		return err
-	}
 	flags := flag.NewFlagSet("build", flag.ContinueOnError)
 	flags.SetOutput(errOut)
-	flags.StringVar(&prefix, "prefix", prefix, "SDK installation prefix")
+	prefixFlag := flags.String("prefix", "", "SDK installation prefix (default installed SDK or ~/.local)")
 	configuration := flags.String("config", "", "CMake build configuration (default SDK configuration)")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -201,7 +226,7 @@ func build(ctx context.Context, args []string, out, errOut io.Writer) error {
 	if flags.NArg() > 1 {
 		return errors.New("usage: connectcpp build [--prefix PATH] [DIRECTORY]")
 	}
-	prefix, err = filepath.Abs(prefix)
+	prefix, err := sdkPrefix(*prefixFlag)
 	if err != nil {
 		return err
 	}
@@ -249,18 +274,18 @@ func exeSuffix() string {
 }
 
 func doctor(args []string, out, errOut io.Writer) error {
-	prefix, err := defaultPrefix()
-	if err != nil {
-		return err
-	}
 	flags := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	flags.SetOutput(errOut)
-	flags.StringVar(&prefix, "prefix", prefix, "SDK installation prefix")
+	prefixFlag := flags.String("prefix", "", "SDK installation prefix (default installed SDK or ~/.local)")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
 		return errors.New("doctor accepts flags only")
+	}
+	prefix, err := sdkPrefix(*prefixFlag)
+	if err != nil {
+		return err
 	}
 	if _, err := loadSDK(prefix); err != nil {
 		return err

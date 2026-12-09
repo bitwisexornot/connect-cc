@@ -15,6 +15,7 @@
 #include "absl/strings/escaping.h"
 #include "connectrpc/grpc_protocol.h"
 #include "connectrpc/grpc_web_protocol.h"
+#include "deadline_internal.h"
 #include "get_internal.h"
 
 namespace connectrpc {
@@ -223,9 +224,13 @@ HttpMessage ErrorResponse(Status status, int http_override = 0) {
 }
 asio::awaitable<Status> SendHttpResponse(std::shared_ptr<ByteStream> transport,
                                          HttpMessage response,
+                                         std::chrono::milliseconds timeout,
                                          Metadata trailers = {}) {
-  Status sent = co_await transport->SendResponse(std::move(response),
-                                                 std::move(trailers));
+  Status sent =
+      co_await transport->SetDeadline(internal_deadline::After(timeout));
+  if (sent.ok())
+    sent = co_await transport->SendResponse(std::move(response),
+                                            std::move(trailers));
   if (sent.ok()) sent = co_await transport->FinishSend();
   if (sent.ok()) sent = co_await transport->DiscardRead();
   if (!sent.ok()) co_await transport->Cancel();
@@ -330,14 +335,20 @@ asio::awaitable<Status> Server::HandleStream(
     co_return Status{Code::kInvalidArgument, "invalid completion timeout", {}};
   auto headers = co_await transport->ReadHeaders();
   if (!headers.ok()) co_return headers.status();
-  auto decoded = DecodeStreamingRequest(*headers.value());
+  co_return co_await HandleStreamWithHeaders(
+      std::move(transport), std::move(*headers.value()), options);
+}
+asio::awaitable<Status> Server::HandleStreamWithHeaders(
+    std::shared_ptr<ByteStream> transport, Metadata headers,
+    StreamServerOptions options) const {
+  auto decoded = DecodeStreamingRequest(headers);
   if (!decoded.ok()) {
     int http_status = 0;
     bool has_type = false;
     std::optional<Codec> codec;
     Protocol protocol = Protocol::kConnect;
     bool text = false;
-    for (const auto& [name, value] : *headers.value()) {
+    for (const auto& [name, value] : headers) {
       if (name == ":method" && value != "POST") http_status = 405;
       if (name == "content-type") {
         has_type = true;
@@ -356,14 +367,11 @@ asio::awaitable<Status> Server::HandleStream(
         }
         if (!parsed.ok())
           http_status = 415;
-
         else
           codec = *parsed.value();
       }
     }
     if (!has_type && http_status == 0) http_status = 415;
-    co_await transport->SetDeadline(std::chrono::steady_clock::now() +
-                                    options.completion_timeout);
     HttpMessage response;
     Metadata trailers;
     if (http_status != 0 || !codec) {
@@ -386,6 +394,7 @@ asio::awaitable<Status> Server::HandleStream(
         response.headers = std::move(*encoded_headers.value());
         trailers = std::move(*encoded_trailers.value());
         co_return co_await SendHttpResponse(transport, std::move(response),
+                                            options.completion_timeout,
                                             std::move(trailers));
       }
       auto terminal =
@@ -402,7 +411,8 @@ asio::awaitable<Status> Server::HandleStream(
       response.body = text ? absl::Base64Escape(*terminal.value())
                            : std::move(*terminal.value());
     }
-    co_return co_await SendHttpResponse(transport, std::move(response));
+    co_return co_await SendHttpResponse(transport, std::move(response),
+                                        options.completion_timeout);
   }
   StreamingRequest request = std::move(*decoded.value());
   auto method = stream_handlers_.find(request.procedure);
@@ -454,12 +464,10 @@ asio::awaitable<Status> Server::HandleStream(
   if (transport->http_version() == HttpVersion::kHttp1 &&
       (request.protocol == Protocol::kGrpc ||
        request.shape == StreamShape::kBidiStreaming)) {
-    Status deadline = co_await transport->SetDeadline(
-        std::chrono::steady_clock::now() + options.completion_timeout);
-    if (!deadline.ok()) co_return deadline;
     HttpMessage rejection;
     rejection.headers = {{":status", "505"}};
-    co_return co_await SendHttpResponse(transport, std::move(rejection));
+    co_return co_await SendHttpResponse(transport, std::move(rejection),
+                                        options.completion_timeout);
   }
   response.codec = request.codec;
   response.gzip = request.accept_gzip;
@@ -512,7 +520,7 @@ asio::awaitable<Status> Server::HandleStream(
   // The RPC handler is joined before cleanup. Allow a bounded interval to send
   // its terminal status, including a deadline exceeded result.
   Status sent = co_await transport->SetDeadline(
-      std::chrono::steady_clock::now() + options.completion_timeout);
+      internal_deadline::After(options.completion_timeout));
   if (sent.ok()) sent = co_await messages->End(std::move(completion));
   if (sent.ok()) sent = (co_await messages->Finish()).status;
   if (!sent.ok()) {
@@ -536,7 +544,8 @@ asio::awaitable<Status> Server::HandleHttpStream(
     if (!get &&
         ((name == ":path" && stream_handlers_.contains(value)) ||
          (name == "content-type" && !ParseUnaryContentType(value).ok())))
-      co_return co_await HandleStream(std::move(transport), options);
+      co_return co_await HandleStreamWithHeaders(
+          std::move(transport), std::move(*headers.value()), options);
   }
   HttpMessage request;
   request.headers = std::move(*headers.value());
@@ -578,11 +587,8 @@ asio::awaitable<Status> Server::HandleHttpStream(
     response = result.status.ok() ? std::move(result.message)
                                   : ErrorResponse(result.status);
   }
-  Status deadline = co_await transport->SetDeadline(
-      std::chrono::steady_clock::now() + options.completion_timeout);
-  if (!deadline.ok()) co_return deadline;
-  co_return co_await SendHttpResponse(std::move(transport),
-                                      std::move(response));
+  co_return co_await SendHttpResponse(std::move(transport), std::move(response),
+                                      options.completion_timeout);
 }
 asio::awaitable<HttpMessage> Server::Handle(HttpMessage request,
                                             size_t max_message_bytes,

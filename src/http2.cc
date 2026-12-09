@@ -77,8 +77,9 @@ struct Http2Session::Impl {
     if (frame->hd.type == NGHTTP2_GOAWAY) {
       self.draining = true;
       for (auto& [id, stream] : self.streams) {
-        if (id > frame->goaway.last_stream_id ||
-            frame->goaway.error_code != 0) {
+        // The peer's last-stream ID refers to streams we initiated.
+        if (frame->goaway.error_code != NGHTTP2_NO_ERROR ||
+            (self.role == Role::kClient && id > frame->goaway.last_stream_id)) {
           self.Fail(id, {Code::kUnavailable, "peer sent GOAWAY", {}});
         }
       }
@@ -121,6 +122,7 @@ struct Http2Session::Impl {
 namespace {
 std::vector<nghttp2_nv> Headers(Metadata& metadata) {
   std::vector<nghttp2_nv> headers;
+  headers.reserve(metadata.size());
   for (auto& [name, value] : metadata) {
     headers.push_back({reinterpret_cast<uint8_t*>(name.data()),
                        reinterpret_cast<uint8_t*>(value.data()), name.size(),

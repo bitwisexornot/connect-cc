@@ -26,7 +26,7 @@ add_custom_command(
   COMMAND ${CMAKE_COMMAND} -E make_directory "${runtime_generated}"
   COMMAND protobuf::protoc --proto_path=${CMAKE_CURRENT_SOURCE_DIR}/proto
     --cpp_out=${runtime_generated} connectrpc/internal/grpc_status.proto
-  DEPENDS proto/connectrpc/internal/grpc_status.proto
+  DEPENDS protobuf::protoc proto/connectrpc/internal/grpc_status.proto
   VERBATIM)
 target_sources(connectcpp PRIVATE src/interceptor.cc src/http_connection.cc src/cors.cc src/get.cc src/http1.cc src/http1_connection.cc src/grpc_protocol.cc src/grpc_web_protocol.cc
   "${runtime_generated}/connectrpc/internal/grpc_status.pb.cc")
@@ -86,7 +86,10 @@ endif()
 install(TARGETS connectcpp EXPORT connectcppTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(EXPORT connectcppTargets NAMESPACE connectcpp:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/connectcpp)
-configure_package_config_file(cmake/connectcppConfig.cmake.in ${CMAKE_CURRENT_BINARY_DIR}/connectcppConfig.cmake INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/connectcpp)
+configure_package_config_file(cmake/connectcppConfig.cmake.in
+  "${CMAKE_CURRENT_BINARY_DIR}/connectcppConfig.cmake"
+  INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/connectcpp"
+  PATH_VARS CMAKE_INSTALL_BINDIR)
 write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/connectcppConfigVersion.cmake VERSION ${PROJECT_VERSION} COMPATIBILITY SameMinorVersion)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/connectcppConfig.cmake ${CMAKE_CURRENT_BINARY_DIR}/connectcppConfigVersion.cmake cmake/ConnectCppGenerate.cmake DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/connectcpp)
 option(CONNECTCPP_BUILD_GENERATOR "Build the Go protoc plugin" ${BUILD_TESTING})

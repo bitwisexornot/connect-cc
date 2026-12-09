@@ -169,10 +169,13 @@ find_package(connectcpp CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE connectcpp::connectcpp)
 ```
 
-Use the same Protobuf compiler version as the linked C++ runtime. Before a
-stable release, pin a source revision and rebuild when compiler or dependency
-versions change. Packages are currently built from source; no public package
-registry or stable binary ABI is promised.
+`connectcpp_generate` uses the SDK's installed generator when available. Set
+`CONNECTCPP_PROTOC_GEN` to select a separate host generator. Use the same
+Protobuf compiler version as the linked C++ runtime.
+
+Before a stable release, pin a source revision and rebuild when compiler or
+dependency versions change. Packages are currently built from source; no
+public package registry or stable binary ABI is promised.
 
 ## Documentation
 

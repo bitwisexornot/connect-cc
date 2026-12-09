@@ -10,7 +10,8 @@
 namespace connectrpc::internal_protocol {
 std::string_view Trim(std::string_view text);
 std::string Lower(std::string_view text);
-Result<std::string> Single(const Metadata& headers, std::string_view key);
+Result<std::string> Single(const Metadata& headers, std::string_view key,
+                           bool allow_empty = true);
 bool Reserved(std::string_view name);
 Status ValidateMetadata(const Metadata& metadata);
 bool AcceptsGzip(std::string_view value);

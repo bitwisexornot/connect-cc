@@ -87,6 +87,23 @@ TEST(GrpcProtocol, HeadersCodecsAndMetadata) {
   reserved.headers = {{"grpc-status", "0"}};
   EXPECT_FALSE(EncodeGrpcRequest(reserved).ok());
 }
+TEST(GrpcProtocol, BareMediaTypeParametersAndEmptyTimeout) {
+  const Metadata headers{{":method", "POST"},
+                         {":path", "/example.Service/Call"},
+                         {"content-type", "Application/GRPC; ext=value"}};
+  auto request = DecodeStreamingRequest(headers);
+  ASSERT_TRUE(request.ok()) << request.status().message;
+  EXPECT_EQ(request.value()->protocol, Protocol::kGrpc);
+  EXPECT_EQ(request.value()->codec, Codec::kProtobuf);
+  auto response = DecodeGrpcResponse(
+      {{":status", "200"}, {"content-type", headers.back().second}},
+      Codec::kProtobuf, false);
+  ASSERT_TRUE(response.ok()) << response.status().message;
+  Metadata bad_timeout = headers;
+  bad_timeout.emplace_back("grpc-timeout", "");
+  EXPECT_EQ(DecodeStreamingRequest(bad_timeout).status().code,
+            Code::kInvalidArgument);
+}
 TEST(GrpcProtocol, StatusDetailsPercentEncodingAndBinaryMetadata) {
   StreamCompletion completion;
   completion.status = {Code::kPermissionDenied,
@@ -132,6 +149,8 @@ TEST(GrpcProtocol, MissingMalformedAndDuplicateStatusCannotSucceed) {
                              {{"grpc-status", "oops"}},
                              {{"grpc-status", "17"}},
                              {{"grpc-status", "-1"}},
+                             {{"grpc-status", "-0"}},
+                             {{"grpc-status", "00"}},
                              {{"grpc-status", "0"}, {"grpc-status", "0"}}})
     EXPECT_FALSE(DecodeGrpcTrailers(headers).ok());
   EXPECT_TRUE(DecodeGrpcTrailers({{"grpc-status", "0"}}).value()->status.ok());

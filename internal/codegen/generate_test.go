@@ -139,6 +139,62 @@ func TestHeaderGuardsDistinguishNormalizedPaths(t *testing.T) {
 	}
 }
 
+func TestMessageNamesMatchProtoc(t *testing.T) {
+	t.Parallel()
+	var file descriptorpb.FileDescriptorProto
+	if err := prototext.Unmarshal([]byte(`
+		name: "names.proto"
+		package: "names"
+		syntax: "proto3"
+		message_type: { name: "class" nested_type: { name: "Nested" } }
+		message_type: { name: "GetDescriptor" }
+		message_type: { name: "NULL" }
+		service: {
+			name: "Naming"
+			method: {
+				name: "Convert"
+				input_type: ".names.class.Nested"
+				output_type: ".names.GetDescriptor"
+			}
+			method: {
+				name: "assert"
+				input_type: ".names.NULL"
+				output_type: ".names.NULL"
+			}
+		}
+	`), &file); err != nil {
+		t.Fatal(err)
+	}
+	response, err := Generate(&pluginpb.CodeGeneratorRequest{
+		FileToGenerate: []string{file.GetName()},
+		ProtoFile:      []*descriptorpb.FileDescriptorProto{&file},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(response.File) != 2 {
+		t.Fatalf("generated %d files, want 2", len(response.File))
+	}
+	header, source := response.File[0].GetContent(), response.File[1].GetContent()
+	for _, want := range []string{
+		"Convert(::names::class__Nested request",
+		"Response<::names::GetDescriptor_>",
+		"assert_(::names::NULL_ request",
+	} {
+		if !strings.Contains(header, want) {
+			t.Errorf("generated header missing %q", want)
+		}
+	}
+	for _, want := range []string{
+		`Unary<::names::class__Nested, ::names::GetDescriptor_>("/names.Naming/Convert"`,
+		`RegisterUnary<::names::NULL_, ::names::NULL_>("/names.Naming/assert"`,
+	} {
+		if !strings.Contains(source, want) {
+			t.Errorf("generated source missing %q", want)
+		}
+	}
+}
+
 func TestGenerateIdempotency(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {

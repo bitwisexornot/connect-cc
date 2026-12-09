@@ -228,6 +228,9 @@ TEST_P(ManagedConnectionTest, ReuseIdleExpiryAndJoinedShutdown) {
     auto closed =
         co_await transport->Close(std::chrono::steady_clock::now() + 1s);
     EXPECT_TRUE(closed.ok()) << closed.message;
+    auto closed_again =
+        co_await transport->Close(std::chrono::steady_clock::now());
+    EXPECT_TRUE(closed_again.ok()) << closed_again.message;
     auto denied = co_await client.Unary<Message, Message>("/test/Say", message);
     EXPECT_EQ(denied.status.code, Code::kUnavailable);
     asio::error_code ignored;

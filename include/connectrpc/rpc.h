@@ -160,6 +160,9 @@ class Server {
     Handler handler;
     MethodOptions options;
   };
+  asio::awaitable<Status> HandleStreamWithHeaders(
+      std::shared_ptr<ByteStream> transport, Metadata headers,
+      StreamServerOptions options) const;
   Status Register(std::string procedure, Handler handler, MethodOptions method);
   Status RegisterStream(std::string procedure, StreamShape shape,
                         StreamHandler handler);
