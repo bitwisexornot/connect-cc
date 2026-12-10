@@ -13,16 +13,36 @@
 namespace connectrpc {
 namespace {
 using HttpResult = Result<HttpMessage>;
+struct ExchangeState {
+  explicit ExchangeState(asio::any_io_executor executor)
+      : joined(executor, 1) {}
+  asio::experimental::channel<void(asio::error_code)> joined;
+  Status written;
+  bool cancel_started = false;
+};
 Status Canceled() { return {Code::kCanceled, "call canceled", {}}; }
+asio::awaitable<void> CancelStream(const std::shared_ptr<ByteStream>& stream) {
+  try {
+    co_await stream->Cancel();
+  } catch (...) {
+    // Preserve the original exchange outcome through adapter cleanup.
+  }
+}
 asio::awaitable<Status> WriteBody(std::shared_ptr<ByteStream> stream,
-                                  std::string body) {
+                                  std::string body, ExchangeState& state) {
   co_await asio::this_coro::throw_if_cancelled(false);
-  Status status = co_await stream->Write(std::move(body));
-  if (status.ok()) status = co_await stream->CloseSend({});
+  Status status;
+  try {
+    status = co_await stream->Write(std::move(body));
+    if (status.ok()) status = co_await stream->CloseSend({});
+  } catch (...) {
+    status = {Code::kInternal, "writer failed", {}};
+  }
   // NO_ERROR may stop an upload after a complete response. Keep that response
   // readable; all other write failures wake the reader by aborting the stream.
-  if (!status.ok() && status.code != Code::kFailedPrecondition)
-    co_await stream->Cancel();
+  if (!status.ok() && status.code != Code::kFailedPrecondition &&
+      !std::exchange(state.cancel_started, true))
+    co_await CancelStream(stream);
   co_return status;
 }
 asio::awaitable<HttpResult> ReadBody(std::shared_ptr<ByteStream> stream,
@@ -66,34 +86,41 @@ asio::awaitable<HttpResult> ExchangeBody(std::shared_ptr<ByteStream> stream,
     rejected = {Code::kDeadlineExceeded, "deadline exceeded", {}};
   else if (body.size() > options.max_body_bytes)
     rejected = {Code::kResourceExhausted, "request exceeds limit", {}};
-  if (rejected.ok()) rejected = co_await stream->SetDeadline(options.deadline);
+  if (rejected.ok()) {
+    try {
+      rejected = co_await stream->SetDeadline(options.deadline);
+    } catch (...) {
+      rejected = {Code::kInternal, "deadline setup failed", {}};
+    }
+  }
   if (!rejected.ok()) {
     co_await asio::this_coro::reset_cancellation_state(
         asio::disable_cancellation());
-    co_await stream->Cancel();
+    co_await CancelStream(stream);
     co_return HttpResult(rejected);
   }
-  struct State {
-    explicit State(asio::any_io_executor executor) : joined(executor, 1) {}
-    asio::experimental::channel<void(asio::error_code)> joined;
-    Status written;
-  };
-  auto state = std::make_shared<State>(executor);
-  asio::co_spawn(executor, WriteBody(stream, std::move(body)),
+  auto state = std::make_shared<ExchangeState>(executor);
+  asio::co_spawn(executor, WriteBody(stream, std::move(body), *state),
                  [state](auto exception, Status written) {
                    state->written =
                        exception ? Status{Code::kInternal, "writer failed", {}}
                                  : std::move(written);
                    state->joined.try_send(asio::error_code{});
                  });
-  auto response = co_await ReadBody(stream, options);
+  HttpResult response;
+  try {
+    response = co_await ReadBody(stream, options);
+  } catch (...) {
+    response = HttpResult({Code::kInternal, "reader failed", {}});
+  }
   bool canceled = (co_await asio::this_coro::cancellation_state).cancelled() !=
                   asio::cancellation_type::none;
   co_await asio::this_coro::reset_cancellation_state(
       asio::disable_cancellation());
   // Connect unary uses prefixed headers for trailers. EOF is authoritative;
   // do not wait for an unfinished request before preserving its response.
-  co_await stream->Cancel();
+  if (!std::exchange(state->cancel_started, true))
+    co_await CancelStream(stream);
   co_await state->joined.async_receive(asio::as_tuple(asio::use_awaitable));
   if (canceled) co_return HttpResult(Canceled());
   if (!response.ok() && response.status().code == Code::kCanceled &&
@@ -112,7 +139,7 @@ asio::awaitable<Result<HttpMessage>> UnaryByteStream(
       asio::cancellation_type::none) {
     co_await asio::this_coro::reset_cancellation_state(
         asio::disable_cancellation());
-    co_await stream->Cancel();
+    co_await CancelStream(stream);
     co_return HttpResult(Canceled());
   }
   auto executor = asio::make_strand(stream->executor());

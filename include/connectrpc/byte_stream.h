@@ -19,12 +19,15 @@ struct TransportOptions {
   std::chrono::steady_clock::time_point deadline =
       (std::chrono::steady_clock::time_point::max)();
   size_t max_body_bytes = 4 * 1024 * 1024;
+  // HTTP metadata budget for transports that use per-exchange limits.
+  // Persistent bundled transports also enforce their connection limits.
   size_t max_metadata_bytes = 16 * 1024;
 };
 // Transport boundary for protocol streams. Read returns bounded HTTP body
 // chunks and nullopt for EOF; Finish reports transport completion and HTTP
 // trailers. Implementations permit one read and one write concurrently and
-// serialize state on their executor. Cancellation must wake pending operations.
+// serialize state on their executor. Return errors as Status or Result values.
+// Cancellation must wake pending operations.
 // Canceling a server Read/ReadHeaders interrupts that operation but leaves the
 // response writable. Cancel explicitly aborts the entire stream.
 class ByteStream {

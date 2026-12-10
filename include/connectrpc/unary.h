@@ -2,6 +2,7 @@
 #define CONNECTCPP_INCLUDE_CONNECTRPC_UNARY_H_
 
 #include <chrono>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -29,6 +30,8 @@ struct CallOptions {
   // Opt-in GET for Connect unary methods declared kNoSideEffects. No fallback
   // to POST: overlong targets fail before sending an RPC.
   bool use_get = false;
+  // Optional per-block application metadata budget for gRPC and gRPC-Web.
+  std::optional<size_t> max_application_metadata_bytes = std::nullopt;
 };
 struct UnaryRequest {
   std::string procedure;

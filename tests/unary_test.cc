@@ -404,6 +404,127 @@ TEST(Rpc, StreamExchangeRejectsNullByteStream) {
   loop.run();
   EXPECT_EQ(completed, 2);
 }
+TEST(Rpc, GrpcApplicationMetadataBudgetAtTypedClientBoundary) {
+  for (Protocol protocol : {Protocol::kGrpc, Protocol::kGrpcWeb}) {
+    asio::io_context loop;
+    StreamingResponse reply;
+    reply.protocol = protocol;
+    reply.headers = {{"data-bin", "AQIDBA=="}};
+    auto wire = EncodeStreamingResponse(reply);
+    ASSERT_TRUE(wire.ok());
+    std::vector<size_t> wire_limits;
+    Client client({},
+                  [&](Metadata, TransportOptions options)
+                      -> asio::awaitable<Result<std::shared_ptr<ByteStream>>> {
+                    wire_limits.push_back(options.max_metadata_bytes);
+                    co_return Result<std::shared_ptr<ByteStream>>(
+                        std::make_shared<test::RecordingByteStream>(
+                            loop.get_executor(), *wire.value()));
+                  });
+    auto run = [&]() -> asio::awaitable<void> {
+      constexpr size_t kEncodedFieldSize = 32 + 8 + 4;
+      constexpr auto kApplicationLimit =
+          "gRPC application metadata exceeds limit";
+      CallOptions unary;
+      unary.protocol = protocol;
+      unary.headers = {{"data-bin", "AQI="}};
+      unary.max_application_metadata_bytes = kEncodedFieldSize - 1;
+      auto rejected =
+          co_await client.Unary<Text, Text>("/test/Echo", {}, unary);
+      EXPECT_EQ(rejected.status.code, Code::kResourceExhausted);
+      EXPECT_EQ(rejected.status.message, kApplicationLimit);
+      EXPECT_TRUE(wire_limits.empty());
+
+      unary.max_application_metadata_bytes = kEncodedFieldSize;
+      unary.transport.max_metadata_bytes = 513;
+      auto response =
+          co_await client.Unary<Text, Text>("/test/Echo", {}, unary);
+      EXPECT_EQ(response.status.code, Code::kResourceExhausted);
+      EXPECT_EQ(response.status.message, kApplicationLimit);
+
+      StreamCallOptions stream;
+      stream.protocol = protocol;
+      stream.headers = unary.headers;
+      stream.send_limits.max_application_metadata_bytes = kEncodedFieldSize - 1;
+      stream.limits.max_application_metadata_bytes = kEncodedFieldSize;
+      stream.limits.max_metadata_bytes = 321;
+      stream.max_wire_metadata_bytes = 514;
+      auto refused =
+          co_await client.BidiStream<Text, Text>("/test/Chat", stream);
+      EXPECT_EQ(refused.status().message, kApplicationLimit);
+      EXPECT_EQ(wire_limits, (std::vector<size_t>{513}));
+
+      stream.send_limits.max_application_metadata_bytes = kEncodedFieldSize;
+      auto opened =
+          co_await client.BidiStream<Text, Text>("/test/Chat", stream);
+      EXPECT_TRUE(opened.ok()) << opened.status().message;
+      if (!opened.ok()) co_return;
+      auto headers = co_await opened.value()->ReadHeaders();
+      EXPECT_EQ(headers.status().code, Code::kResourceExhausted);
+      EXPECT_EQ(headers.status().message, kApplicationLimit);
+      EXPECT_EQ(wire_limits, (std::vector<size_t>{513, 514}));
+
+      stream.max_wire_metadata_bytes.reset();
+      auto defaulted =
+          co_await client.BidiStream<Text, Text>("/test/Chat", stream);
+      EXPECT_TRUE(defaulted.ok()) << defaulted.status().message;
+      EXPECT_EQ(wire_limits, (std::vector<size_t>{513, 514, 321}));
+    };
+    bool completed = false;
+    asio::co_spawn(loop, run(), [&](auto exception) {
+      EXPECT_FALSE(exception);
+      completed = true;
+    });
+    loop.run();
+    EXPECT_TRUE(completed);
+  }
+}
+TEST(Rpc, GrpcWebApplicationMetadataBudgetRejectsBeforeHandler) {
+  asio::io_context loop;
+  Server server;
+  size_t invocations = 0;
+  auto registered = server.RegisterBidiStream<Text, Text>(
+      "/test/Chat",
+      [&](CallContext,
+          TypedStream<Text, Text>) -> asio::awaitable<StreamCompletion> {
+        ++invocations;
+        co_return StreamCompletion{};
+      });
+  ASSERT_TRUE(registered.ok());
+  StreamingRequest request;
+  request.protocol = Protocol::kGrpcWeb;
+  request.procedure = "/test/Chat";
+  request.headers = {{"data-bin", "AQI="}};
+  auto headers = EncodeStreamingRequest(request);
+  ASSERT_TRUE(headers.ok());
+  auto adapter = std::make_shared<test::RecordingByteStream>(
+      loop.get_executor(), std::move(*headers.value()));
+  StreamServerOptions options;
+  options.limits.max_application_metadata_bytes = 43;
+  options.send_limits.max_application_metadata_bytes = 0;
+  bool completed = false;
+  asio::co_spawn(loop, server.HandleHttpStream(adapter, options),
+                 [&](auto exception, Status status) {
+                   EXPECT_FALSE(exception);
+                   EXPECT_TRUE(status.ok()) << status.message;
+                   completed = true;
+                 });
+  loop.run();
+  ASSERT_TRUE(completed);
+  EXPECT_EQ(invocations, 0);
+  EXPECT_EQ(adapter->header_reads, 1);
+  StreamingDecoder decoder(true, false, {}, Protocol::kGrpcWeb);
+  std::string_view body = adapter->response.body;
+  auto next = decoder.ReadOne(body);
+  ASSERT_TRUE(next.ok());
+  EXPECT_FALSE(next.value()->has_value());
+  EXPECT_TRUE(body.empty());
+  auto final = decoder.Finish();
+  ASSERT_TRUE(final.ok());
+  EXPECT_EQ(final.value()->status.code, Code::kResourceExhausted);
+  EXPECT_EQ(final.value()->status.message,
+            "gRPC application metadata exceeds limit");
+}
 TEST(Rpc, ExchangeFailureValuesPreserveStatusDetails) {
   asio::io_context loop;
   const Status denied{Code::kPermissionDenied,

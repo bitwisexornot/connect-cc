@@ -64,11 +64,13 @@ Result<GrpcWebContentType> ParseGrpcWebContentType(std::string_view type) {
   if (!codec.ok()) return Result<GrpcWebContentType>(codec.status());
   return Result<GrpcWebContentType>(GrpcWebContentType{*codec.value(), text});
 }
-Result<Metadata> EncodeGrpcWebRequest(const StreamingRequest& request) {
+Result<Metadata> EncodeGrpcWebRequest(const StreamingRequest& request,
+                                      const StreamLimits& limits) {
   for (const auto& [name, value] : request.headers)
     if (name == "accept")
       return Result<Metadata>(Invalid("gRPC-Web owns the accept header"));
-  auto headers = EncodeGrpcRequest(request);
+  auto headers = internal_protocol::EncodeGrpcRequest(request, limits,
+                                                      /*web=*/true);
   if (!headers.ok()) return headers;
   SetType(*headers.value(), request.codec, request.text);
   std::erase_if(*headers.value(),
@@ -77,12 +79,14 @@ Result<Metadata> EncodeGrpcWebRequest(const StreamingRequest& request) {
       "accept", ContentType(request.codec, request.accept_text));
   return headers;
 }
-Result<StreamingRequest> DecodeGrpcWebRequest(const Metadata& headers) {
+Result<StreamingRequest> DecodeGrpcWebRequest(const Metadata& headers,
+                                              const StreamLimits& limits) {
   auto type = Single(headers, "content-type");
   if (!type.ok()) return Result<StreamingRequest>(type.status());
   auto parsed = ParseGrpcWebContentType(*type.value());
   if (!parsed.ok()) return Result<StreamingRequest>(parsed.status());
-  auto result = DecodeGrpcRequest(Translate(headers, parsed.value()->codec));
+  auto result =
+      DecodeGrpcRequest(Translate(headers, parsed.value()->codec), limits);
   if (!result.ok()) return result;
   auto accept = Single(headers, "accept");
   if (!accept.ok()) return Result<StreamingRequest>(accept.status());
@@ -96,26 +100,28 @@ Result<StreamingRequest> DecodeGrpcWebRequest(const Metadata& headers) {
   }
   return result;
 }
-Result<Metadata> EncodeGrpcWebResponse(const StreamingResponse& response) {
-  auto headers = EncodeGrpcResponse(response);
+Result<Metadata> EncodeGrpcWebResponse(const StreamingResponse& response,
+                                       const StreamLimits& limits) {
+  auto headers = EncodeGrpcResponse(response, limits);
   if (headers.ok()) SetType(*headers.value(), response.codec, response.text);
   return headers;
 }
 Result<StreamingResponse> DecodeGrpcWebResponse(const Metadata& headers,
                                                 Codec expected_codec,
-                                                bool accept_gzip) {
+                                                bool accept_gzip,
+                                                const StreamLimits& limits) {
   auto type = Single(headers, "content-type");
   auto parsed = type.ok() ? ParseGrpcWebContentType(*type.value())
                           : Result<GrpcWebContentType>(type.status());
   // Preserve the gRPC HTTP fallback mapping before validating media type.
   auto status = Single(headers, ":status");
   if (!status.ok() || *status.value() != "200")
-    return DecodeGrpcResponse(headers, expected_codec, accept_gzip);
+    return DecodeGrpcResponse(headers, expected_codec, accept_gzip, limits);
   if (!parsed.ok())
     return Result<StreamingResponse>(
         Status{Code::kUnknown, "unexpected gRPC-Web content type", {}});
   auto result = DecodeGrpcResponse(Translate(headers, parsed.value()->codec),
-                                   expected_codec, accept_gzip);
+                                   expected_codec, accept_gzip, limits);
   if (result.ok()) {
     result.value()->protocol = Protocol::kGrpcWeb;
     result.value()->text = parsed.value()->text;
