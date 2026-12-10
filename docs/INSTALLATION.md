@@ -23,9 +23,100 @@ On macOS with Homebrew:
 brew install go cmake ninja pkgconf protobuf asio abseil openssl@3 libnghttp2 llhttp
 ```
 
-The setup command discovers Homebrew's prefix. For reproducibility across Linux,
-macOS, and Windows, use the pinned vcpkg checkout described below. Linux's tested
-baseline is GCC 14 or Clang 18. Windows uses MSVC in a developer terminal.
+The setup command discovers Homebrew's prefix. The pinned vcpkg checkout below
+supports the Linux, macOS and Windows MSVC workflow. Linux x86-64 and MSYS2/UCRT64
+can also use the pinned source build. For Windows MSVC, use a compiler-enabled
+developer terminal.
+
+## Build from pinned sources
+
+This workflow builds the SDK, GoogleTest and the gRPC comparison benchmark from
+the archives listed in [DEPENDENCIES.md](DEPENDENCIES.md#pinned-source-build-for-linux-and-ucrt64).
+Install Bash, GNU coreutils, GNU tar, sed, gzip, curl, Git, CMake 3.25 or newer,
+Ninja, GNU Make, Perl, a C++20 toolchain and Go 1.26 or newer.
+
+On Linux, unpack `xpack-gcc-15.2.0-1-linux-x64.tar.gz` under a directory of your
+choice. Run from the Connect C++ checkout and pass the absolute paths to the
+compiler binaries. [xPack GCC 15.2.0-1](https://github.com/xpack-dev-tools/gcc-xpack/releases/tag/v15.2.0-1)
+
+```sh
+xpack="/absolute/path/to/xpack-gcc-15.2.0-1"
+bash scripts/build-alternate.sh --build-dir "$PWD/build-source" --jobs 3 \
+  --cc "$xpack/bin/gcc" --cxx "$xpack/bin/g++"
+```
+
+On Windows, start the **MSYS2 UCRT64** terminal and install the native Windows
+compiler and build tools. This workflow builds x86-64 binaries against the
+Universal C Runtime. [MSYS2 environments](https://www.msys2.org/docs/environments/) ·
+[CMake in MSYS2](https://www.msys2.org/docs/cmake/)
+
+```sh
+pacman -S --needed git curl make perl \
+  mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake \
+  mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-go
+bash scripts/build-alternate.sh --build-dir "$PWD/build-ucrt64" --jobs 3
+```
+
+Use an independent build directory for each toolchain. The wrapper verifies
+and extracts the archives into `vendor/`, builds the dependencies, and builds
+the SDK. It installs the dependencies to `deps` and the SDK to `install` under
+the selected build directory. The script removes staged archives after
+extraction. The extracted sources stay available for incremental rebuilds.
+
+Use both prefixes when configuring a CMake consumer of this SDK.
+[Install packages built from pinned sources](PACKAGING.md#install-packages-built-from-pinned-sources)
+
+This workflow uses a direct CMake install. The `connectcpp setup` workflow
+below writes SDK metadata for the CLI in its own install prefix.
+
+Use the matching `protoc` from the dependency prefix for C++ message
+generation. [Edition 2026 C++ messages](CODEGEN.md#protobuf-edition-2026-messages)
+
+The fetch script also accepts pinned archives already in `vendor/`. It removes
+verified archives from that directory after publishing or reusing their
+sources. Use a separate cache to retain the archives.
+
+In UCRT64, the fetch script extracts files and directories before processing
+the archived symlinks. MSYS2 can then copy each link target into place.
+[MSYS2 symlink handling](https://www.msys2.org/docs/symlinks/)
+
+Add `--archive-dir /path/to/archives` to use a local archive cache. The cache
+needs all 12 archives listed by the fetch script, including RE2, c-ares and
+grpc-proto. For the attached zlib archive, either `zlib-1.4.tar.gz` or
+`zlib-1.4.tar(1).gz` works. The option covers the dependency archives. The
+conformance checkout and Go modules use their own caches. Use
+`--conformance-source /path/to/conformance` to supply the pinned conformance
+checkout locally.
+
+For direct Go commands in a checkout with extracted dependency sources, use
+`-mod=readonly`. For example, `go test -mod=readonly ./...` resolves modules
+through `go.mod`. CMake selects this mode for the source build and for other
+builds with a `vendor/` directory that lacks `vendor/modules.txt`.
+
+The wrapper runs CTest before installing a native SDK. Run
+`ctest --test-dir build-source/project --output-on-failure` to repeat those
+tests. For the native UCRT64 example, use `build-ucrt64/project`.
+
+### Cross-compile for UCRT64 from Linux
+
+Build the Linux dependency prefix first. Its `protoc`, `grpc_cpp_plugin` and
+`protoc-gen-connectcpp-grpc` run on Linux during the Windows build. The last
+tool generates the benchmark's Edition 2026 gRPC bindings. Select a
+Linux-hosted MinGW-w64 compiler that targets the Universal C Runtime. The
+included CMake toolchain looks for `x86_64-w64-mingw32ucrt-*` executables on
+`PATH`.
+
+```sh
+cross_bin="/absolute/path/to/ucrt64-cross/bin"
+host_prefix="$PWD/build-source/deps"
+PATH="$cross_bin:$host_prefix/bin:$PATH" bash scripts/build-alternate.sh \
+  --build-dir "$PWD/build-ucrt64-cross" --jobs 3 \
+  --toolchain "$PWD/cmake/toolchains/ucrt64-cross.cmake" \
+  --host-prefix "$host_prefix"
+```
+
+The cross build checks compilation and linking of Windows targets. To run
+CTest on Windows, use the native UCRT64 workflow above.
 
 ## Install once
 
@@ -34,7 +125,7 @@ From a Connect C++ checkout with dependencies available:
 ```sh
 ./install.sh
 # Equivalent on every platform:
-go run ./cmd/connectcpp setup --source .
+go run -mod=readonly ./cmd/connectcpp setup --source .
 ```
 
 PowerShell also supports `./install.ps1`. The default prefix is `~/.local`;
@@ -82,7 +173,7 @@ For a pinned vcpkg installation, first clone and bootstrap the version in
 [DEPENDENCIES.md](DEPENDENCIES.md), then pass its toolchain file to setup:
 
 ```sh
-go run ./cmd/connectcpp setup --source . \
+go run -mod=readonly ./cmd/connectcpp setup --source . \
   --cmake-arg "-DCMAKE_TOOLCHAIN_FILE=$PWD/build/vcpkg/scripts/buildsystems/vcpkg.cmake"
 ```
 

@@ -15,6 +15,11 @@ import (
 	"google.golang.org/protobuf/types/pluginpb"
 )
 
+const (
+	minimumEdition = descriptorpb.Edition_EDITION_2023
+	maximumEdition = descriptorpb.Edition_EDITION_2026
+)
+
 // Generate produces source-relative C++ headers and implementations for all RPC shapes.
 func Generate(request *pluginpb.CodeGeneratorRequest) (*pluginpb.CodeGeneratorResponse, error) {
 	if request.GetParameter() != "" && request.GetParameter() != "paths=source_relative" {
@@ -23,18 +28,22 @@ func Generate(request *pluginpb.CodeGeneratorRequest) (*pluginpb.CodeGeneratorRe
 	// Service bindings delegate all field-level Edition features to protoc's
 	// C++ message generator. Bound descriptor resolution to the tested range.
 	for _, file := range request.GetProtoFile() {
-		if file.GetSyntax() == "editions" && (file.GetEdition() < descriptorpb.Edition_EDITION_2023 || file.GetEdition() > descriptorpb.Edition_EDITION_2024) {
-			return nil, fmt.Errorf("%s: unsupported edition %s (supported: 2023–2024)", file.GetName(), file.GetEdition())
+		if file.GetSyntax() == "editions" && (file.GetEdition() < minimumEdition || file.GetEdition() > maximumEdition) {
+			return nil, fmt.Errorf("%s: unsupported edition %s (supported: 2023, 2024, and 2026)", file.GetName(), file.GetEdition())
 		}
 	}
 	files, err := protodesc.NewFiles(&descriptorpb.FileDescriptorSet{File: request.GetProtoFile()})
 	if err != nil {
 		return nil, fmt.Errorf("resolve descriptors: %w", err)
 	}
+	messageNamespaces, err := cppNamespaceOverrides(files, request.GetProtoFile())
+	if err != nil {
+		return nil, err
+	}
 	response := &pluginpb.CodeGeneratorResponse{
 		SupportedFeatures: proto.Uint64(uint64(pluginpb.CodeGeneratorResponse_FEATURE_PROTO3_OPTIONAL | pluginpb.CodeGeneratorResponse_FEATURE_SUPPORTS_EDITIONS)),
-		MinimumEdition:    proto.Int32(int32(descriptorpb.Edition_EDITION_2023)),
-		MaximumEdition:    proto.Int32(int32(descriptorpb.Edition_EDITION_2024)),
+		MinimumEdition:    proto.Int32(int32(minimumEdition)),
+		MaximumEdition:    proto.Int32(int32(maximumEdition)),
 	}
 	seen := make(map[string]bool)
 	symbols := make(bindingSymbols)
@@ -53,7 +62,7 @@ func Generate(request *pluginpb.CodeGeneratorRequest) (*pluginpb.CodeGeneratorRe
 		if file.Services().Len() == 0 {
 			continue
 		}
-		header, source, err := generateFile(file, symbols)
+		header, source, err := generateFile(file, symbols, messageNamespaces)
 		if err != nil {
 			return nil, err
 		}
@@ -97,7 +106,7 @@ func (symbols bindingSymbols) add(name string, symbol bindingSymbol) error {
 	return nil
 }
 
-func generateFile(file protoreflect.FileDescriptor, symbols bindingSymbols) (string, string, error) {
+func generateFile(file protoreflect.FileDescriptor, symbols bindingSymbols, messageNamespaces cppNamespaces) (string, string, error) {
 	base := strings.TrimSuffix(file.Path(), ".proto")
 	guard := "CONNECTCPP_GENERATED_" + strings.ToUpper(strings.NewReplacer("/", "_", ".", "_", "-", "_").Replace(base)) + "_CONNECT_H_"
 	digest := sha256.Sum256([]byte(file.Path()))
@@ -151,7 +160,7 @@ func generateFile(file protoreflect.FileDescriptor, symbols bindingSymbols) (str
 				return "", "", err
 			}
 		}
-		generateService(&header, &source, service)
+		generateService(&header, &source, service, messageNamespaces)
 	}
 	fmt.Fprintf(&header, "}  // namespace %s\n#endif  // %s\n", namespace, guard)
 	fmt.Fprintf(&source, "}  // namespace %s\n", namespace)
@@ -163,28 +172,28 @@ func serviceNames(service protoreflect.ServiceDescriptor) (client, handler, regi
 	return name + "Client", name + "Handler", "Register" + name + "Handler"
 }
 
-func generateService(header, source *strings.Builder, service protoreflect.ServiceDescriptor) {
+func generateService(header, source *strings.Builder, service protoreflect.ServiceDescriptor, messageNamespaces cppNamespaces) {
 	client, handler, register := serviceNames(service)
 	methods := methodNames(service)
 	fmt.Fprintf(header, "// This stub owns its runtime client.\nclass %s {\n public:\n  explicit %s(::connectrpc::Client client) : client_(std::move(client)) {}\n", client, client)
 	for i := 0; i < service.Methods().Len(); i++ {
 		method := service.Methods().Get(i)
-		api := describeMethod(method)
+		api := describeMethod(method, messageNamespaces)
 		fmt.Fprintf(header, "  ::asio::awaitable<%s> %s(%s%s options = {}) const;\n", api.clientResult, methods[i], api.clientRequest, api.options)
 	}
 	header.WriteString(" private:\n  ::connectrpc::Client client_;\n};\n")
 	fmt.Fprintf(header, "// Implementations and the server must outlive registered calls.\nclass %s {\n public:\n  virtual ~%s() = default;\n", handler, handler)
 	for i := 0; i < service.Methods().Len(); i++ {
 		method := service.Methods().Get(i)
-		api := describeMethod(method)
+		api := describeMethod(method, messageNamespaces)
 		fmt.Fprintf(header, "  virtual ::asio::awaitable<%s> %s(%s) = 0;\n", api.handlerResult, methods[i], api.handlerParams)
 	}
 	fmt.Fprintf(header, "};\n::connectrpc::Status %s(::connectrpc::Server& server, %s& handler);\n", register, handler)
 	for i := 0; i < service.Methods().Len(); i++ {
 		method := service.Methods().Get(i)
-		input, output := cppMessage(method.Input()), cppMessage(method.Output())
+		input, output := messageNamespaces.message(method.Input()), messageNamespaces.message(method.Output())
 		procedure := "/" + string(service.FullName()) + "/" + string(method.Name())
-		api := describeMethod(method)
+		api := describeMethod(method, messageNamespaces)
 		fmt.Fprintf(source, "::asio::awaitable<%s> %s::%s(%s%s options) const {\n  return client_.%s<%s, %s>(%q, %sstd::move(options)%s);\n}\n", api.clientResult, client, methods[i], api.clientRequest, api.options, api.runtimeMethod, input, output, procedure, api.clientArgs, api.methodOptions)
 	}
 	fmt.Fprintf(source, "::connectrpc::Status %s(::connectrpc::Server& server, %s& handler) {\n", register, handler)
@@ -194,9 +203,9 @@ func generateService(header, source *strings.Builder, service protoreflect.Servi
 	}
 	for i := 0; i < service.Methods().Len(); i++ {
 		method := service.Methods().Get(i)
-		input, output := cppMessage(method.Input()), cppMessage(method.Output())
+		input, output := messageNamespaces.message(method.Input()), messageNamespaces.message(method.Output())
 		procedure := "/" + string(service.FullName()) + "/" + string(method.Name())
-		api := describeMethod(method)
+		api := describeMethod(method, messageNamespaces)
 		fmt.Fprintf(source, "  {\n    auto status = server.Register%s<%s, %s>(%q, [&handler](%s) { return handler.%s(%s); }%s);\n    if (!status.ok()) return status;\n  }\n", api.runtimeMethod, input, output, procedure, api.handlerParams, methods[i], api.handlerArgs, api.methodOptions)
 	}
 	source.WriteString("  return {};\n}\n")
@@ -215,8 +224,8 @@ type methodAPI struct {
 	handlerArgs   string
 }
 
-func describeMethod(method protoreflect.MethodDescriptor) methodAPI {
-	input, output := cppMessage(method.Input()), cppMessage(method.Output())
+func describeMethod(method protoreflect.MethodDescriptor, messageNamespaces cppNamespaces) methodAPI {
+	input, output := messageNamespaces.message(method.Input()), messageNamespaces.message(method.Output())
 	api := methodAPI{
 		runtimeMethod: "Unary",
 		clientResult:  "::connectrpc::Response<" + output + ">",
@@ -283,11 +292,15 @@ func cppNamespace(pkg protoreflect.FullName, identifier func(string) string) str
 	return strings.Join(parts, "::")
 }
 
-func cppMessage(message protoreflect.MessageDescriptor) string {
-	pkg := message.ParentFile().Package()
+func (namespaces cppNamespaces) message(message protoreflect.MessageDescriptor) string {
+	file := message.ParentFile()
+	namespace, overridden := namespaces[file.Path()]
+	if !overridden && file.Package() != "" {
+		namespace = cppNamespace(file.Package(), protobufIdentifier)
+	}
 	name := cppMessageName(message)
-	if pkg != "" {
-		return "::" + cppNamespace(pkg, protobufIdentifier) + "::" + name
+	if namespace != "" {
+		return "::" + namespace + "::" + name
 	}
 	return "::" + name
 }

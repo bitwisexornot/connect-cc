@@ -1,12 +1,29 @@
 # RPC comparison harness
 
 `main.cc` compares this library's public typed unary API with native gRPC C++.
-`echo.proto` defines the common bytes echo service. `run.sh` runs five compatible
-client/server pairs and writes per-run CSV measurements. gRPC is an optional
-benchmark dependency, never a runtime dependency of connectcpp.
+The schemas define a common bytes echo service. `run.sh` runs five compatible
+client/server pairs and writes per-run CSV measurements. The harness links
+gRPC C++ for the native client and server.
+
+The pinned Linux and UCRT64 source build generates gRPC C++ bindings from
+`edition2026/echo.proto` and `edition2026/payload.proto`. The payload schema
+uses the C++ namespace `connectcpp_benchmark::payload`. It encodes bytes in
+field 1 with implicit presence, as in the proto3 benchmark. Both schemas use
+`/connectcpp.benchmark.v1.EchoService/Echo`. The first-party
+`protoc-gen-connectcpp-grpc` uses the upstream gRPC 1.86.0 C++ emitter and
+Protobuf 37.0's C++ names. [Build from pinned sources](../docs/INSTALLATION.md#build-from-pinned-sources)
+
+After the Linux source build, run:
+
+```sh
+benchmarks/run.sh "$PWD/build-source/project/benchmarks/connectcpp_benchmark" \
+  "$PWD/build-source/benchmark-results"
+```
 
 Configure the root project with `CONNECTCPP_BUILD_BENCHMARKS=ON` and vcpkg's
-`benchmarks` feature. Build the `connectcpp_benchmark` target, then run:
+`benchmarks` feature to use the package-manager workflow. It builds the proto3
+`echo.proto` schema with the stock `grpc_cpp_plugin`. Build the
+`connectcpp_benchmark` target, then run:
 
 ```sh
 benchmarks/run.sh "$PWD/build-benchmarks/benchmarks/connectcpp_benchmark" \

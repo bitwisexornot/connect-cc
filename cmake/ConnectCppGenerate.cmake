@@ -14,6 +14,13 @@ function(connectcpp_generate)
   get_filename_component(root "${ARG_PROTO_ROOT}" ABSOLUTE)
   set(output "${CMAKE_CURRENT_BINARY_DIR}/${ARG_TARGET}_generated")
   set(imports "--proto_path=${root}")
+  set(protoc protobuf::protoc)
+  if(CMAKE_CROSSCOMPILING AND connectcpp_SOURCE_DEPS)
+    if(NOT EXISTS "${CONNECTCPP_HOST_PROTOC}")
+      message(FATAL_ERROR "Set CONNECTCPP_HOST_PROTOC to a runnable host Protobuf 37.0 compiler")
+    endif()
+    set(protoc "${CONNECTCPP_HOST_PROTOC}")
+  endif()
   if(connectcpp_PROTOBUF_LITE)
     get_target_property(protobuf_includes protobuf::libprotobuf-lite INTERFACE_INCLUDE_DIRECTORIES)
   else()
@@ -33,6 +40,9 @@ function(connectcpp_generate)
   endforeach()
   if(ARG_SERVICES)
     set(plugin "${CONNECTCPP_PROTOC_GEN}")
+    if(CMAKE_CROSSCOMPILING AND connectcpp_SOURCE_DEPS AND NOT EXISTS "${plugin}")
+      message(FATAL_ERROR "Set CONNECTCPP_PROTOC_GEN to a runnable host Connect C++ generator")
+    endif()
     if(NOT plugin)
       # Prefer the generator shipped with this runtime when multiple SDKs are
       # installed. Search again on reconfigure when the chosen SDK changes.
@@ -67,9 +77,9 @@ function(connectcpp_generate)
     get_filename_component(parent "${output}/${stem}" DIRECTORY)
     add_custom_command(OUTPUT ${files}
       COMMAND ${CMAKE_COMMAND} -E make_directory "${parent}"
-      COMMAND protobuf::protoc ${imports} "--cpp_out=${cpp_output}" ${plugin_args}
+      COMMAND ${protoc} ${imports} "--cpp_out=${cpp_output}" ${plugin_args}
         "--dependency_out=${output}/${stem}.d" "${root}/${schema}"
-      DEPENDS "${root}/${schema}" protobuf::protoc ${plugin_dep}
+      DEPENDS "${root}/${schema}" ${protoc} ${plugin_dep}
       DEPFILE "${output}/${stem}.d"
       VERBATIM)
     list(APPEND sources ${files})

@@ -277,7 +277,13 @@ func TestGenerateIdempotency(t *testing.T) {
 }
 
 func TestEditions(t *testing.T) {
-	for _, edition := range []descriptorpb.Edition{descriptorpb.Edition_EDITION_2023, descriptorpb.Edition_EDITION_2024, descriptorpb.Edition_EDITION_UNKNOWN, descriptorpb.Edition_EDITION_2026} {
+	for _, edition := range []descriptorpb.Edition{
+		descriptorpb.Edition_EDITION_2023,
+		descriptorpb.Edition_EDITION_2024,
+		descriptorpb.Edition_EDITION_2026,
+		descriptorpb.Edition_EDITION_UNKNOWN,
+		descriptorpb.Edition_EDITION_UNSTABLE,
+	} {
 		t.Run(edition.String(), func(t *testing.T) {
 			t.Parallel()
 			request := fixture(t)
@@ -296,7 +302,9 @@ func TestEditions(t *testing.T) {
 				}
 			}
 			response, err := Generate(request)
-			supported := edition == descriptorpb.Edition_EDITION_2023 || edition == descriptorpb.Edition_EDITION_2024
+			supported := edition == descriptorpb.Edition_EDITION_2023 ||
+				edition == descriptorpb.Edition_EDITION_2024 ||
+				edition == descriptorpb.Edition_EDITION_2026
 			if !supported {
 				if err == nil || !strings.Contains(err.Error(), "unsupported edition") {
 					t.Fatalf("Generate() = %v; want range error", err)
@@ -306,7 +314,9 @@ func TestEditions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if response.GetSupportedFeatures()&uint64(pluginpb.CodeGeneratorResponse_FEATURE_SUPPORTS_EDITIONS) == 0 || response.GetMinimumEdition() != int32(descriptorpb.Edition_EDITION_2023) || response.GetMaximumEdition() != int32(descriptorpb.Edition_EDITION_2024) {
+			if response.GetSupportedFeatures()&uint64(pluginpb.CodeGeneratorResponse_FEATURE_SUPPORTS_EDITIONS) == 0 ||
+				response.GetMinimumEdition() != int32(descriptorpb.Edition_EDITION_2023) ||
+				response.GetMaximumEdition() != int32(descriptorpb.Edition_EDITION_2026) {
 				t.Fatal("incorrect Editions capability")
 			}
 			if !strings.Contains(response.File[1].GetContent(), "::shared::v1::Outer_Nested") {

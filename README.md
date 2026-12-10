@@ -42,7 +42,7 @@ for exact revisions, results and verification limits.
 - **Application integration.** Client/server interceptors, gzip compression,
   cacheable Connect GET calls and configurable browser CORS middleware.
 - **Build integration.** A Go `protoc` plugin, Buf code generation, an exported
-  CMake target, local vcpkg and Conan recipes, and Editions 2023–2024 support.
+  CMake target, and local vcpkg and Conan recipes.
 
 | Protocol | HTTP/1.1 | HTTP/2 | Message encoding |
 | --- | --- | --- | --- |
@@ -145,7 +145,7 @@ connectcpp build                     # generates bindings, builds, and tests
 ./build/greeter serve                # another terminal: ./build/greeter call
 ```
 
-Windows can use `install.ps1` from a compiler-enabled developer terminal.
+Windows MSVC can use `install.ps1` from a compiler-enabled developer terminal.
 The generated project is ordinary CMake, with a proto schema, typed client and
 server, and a real round-trip test. `connectcpp skill install` installs the
 companion agent skill. See [SDK installation](docs/INSTALLATION.md) for pinned
@@ -156,6 +156,12 @@ Requirements: CMake 3.25+, a C++20 compiler, and the
 code generator and conformance tools, but is not a runtime dependency.
 The pinned vcpkg baseline and Conan lockfile provide reproducible dependency
 versions; [getting started](docs/GETTING_STARTED.md) gives the full setup.
+
+Linux and MSYS2/UCRT64 can also build the SDK, tests and gRPC comparison
+benchmark from pinned dependency archives. The installation guide covers
+dependency extraction, CMake builds and validation.
+[Pinned source builds](docs/INSTALLATION.md#build-from-pinned-sources) ·
+[Dependency versions](docs/DEPENDENCIES.md#pinned-source-build-for-linux-and-ucrt64)
 
 With dependencies available to CMake:
 
@@ -224,8 +230,13 @@ have passed. [Executed results](docs/HOSTED_VERIFICATION.md)
 distinguish successful revisions from current work. See the
 [release audit](docs/RELEASE_AUDIT.md) for the complete acceptance criteria.
 
-The generator supports proto2, proto3 and Editions 2023–2024, including Lite
-schemas. Managed transport provides URL dialing and pooling; native macOS and
+The Connect service generator supports proto2, proto3 and Protobuf Editions
+2023, 2024 and 2026 with Full or Lite messages. The Linux source build with
+Protobuf 37.0 passed generated unary calls using Edition 2026 schemas with
+custom C++ namespaces.
+[Edition 2026 C++ messages](docs/CODEGEN.md#protobuf-edition-2026-messages)
+
+Managed transport provides URL dialing and pooling; native macOS and
 Windows certificate policy is used by default, with OpenSSL system roots on
 Linux. TLS shutdown exchanges close-notify within a deadline. Applications own
 listener management and executor threads. Callbacks require a C++20 toolchain;
