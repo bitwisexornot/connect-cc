@@ -18,7 +18,7 @@ which requires a Buf release that supports that edition.
 [Buf plugin invocation strategies](https://buf.build/docs/configuration/v2/buf-gen-yaml/#strategy)
 
 ```sh
-go build -o bin/protoc-gen-connect-cpp ./cmd/protoc-gen-connect-cpp
+go build -mod=readonly -o bin/protoc-gen-connect-cpp ./cmd/protoc-gen-connect-cpp
 buf generate tests/proto --template buf.gen.yaml
 ```
 
@@ -90,19 +90,17 @@ Include guards have a path digest so files such as `foo-bar.proto` and
 Generation reports colliding binding names or namespaces among the service
 files in a single invocation, including collisions after C++ keyword escaping.
 
-Schemas may use proto2, proto3, Editions 2023 or Editions 2024, with full or Lite
-message classes. The plugin advertises its tested Editions range and rejects
-unsupported editions before descriptor resolution. Field feature defaults and
-overrides are handled by Google's C++ message generator. Lite classes support
-binary payloads; see [Protobuf Lite](PROTOBUF_LITE.md) for JSON limitations.
+Schemas may use proto2, proto3, or Protobuf Editions 2023, 2024 and 2026, with
+full or Lite message classes. The plugin advertises its supported Editions
+range and rejects editions outside it before descriptor resolution. Google's
+C++ message generator handles field defaults and feature overrides. Lite
+classes support binary payloads. [Protobuf Lite](PROTOBUF_LITE.md)
 
-Same-file and imported RPC message types use the namespace derived from their
-defining file's Protobuf package. The Edition 2026 custom C++ namespace option
-`(pb.file.cpp).namespace` requires Edition 2026 descriptor support in the plugin
-as well as in `protoc`. C++ `protoc` 36.2 has that option, and the plugin's pinned
-Go descriptor runtime, `google.golang.org/protobuf` v1.36.12, resolves files
-through Edition 2024.
-[Protobuf Edition 2026 namespace option](https://protobuf.dev/news/2026-07-13/#cpp-namespace)
+RPC message types use the C++ namespace of their defining file. The default
+comes from the Protobuf package. For Edition 2026, the generator also reads
+`(pb.file.cpp).namespace` from each defining file. The generator uses the
+pinned Go descriptor library `google.golang.org/protobuf` v1.37.0-rc.1 for
+Edition 2026 descriptors.
 
 Generated calls use the runtime's
 transport-independent API: Connect, gRPC and gRPC-Web support all four shapes
@@ -116,12 +114,61 @@ of imported/nested/optional messages, and calls through generated bindings for
 all four RPC shapes, including a real loopback streaming client/server test.
 
 ```sh
-go test -race ./...
-go vet ./...
-staticcheck ./...
+go test -mod=readonly -race ./...
+go vet -mod=readonly ./...
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
+
+Run the CI version of Staticcheck in a checkout before extracting the C++
+dependencies into `vendor/`.
+
+```sh
+go run honnef.co/go/tools/cmd/staticcheck@v0.8.1 ./...
+```
+
+## Protobuf Edition 2026 messages
+
+Use the alternate source build's Protobuf 37.0 compiler, headers and C++
+runtime. The repository fixture sets separate C++ namespaces for messages
+defined in the service file and in an imported file. Its imported message
+uses `export message` for cross-file visibility. [Service schema](../tests/proto2026/test/v2026/service.proto) ·
+[Imported schema](../tests/proto2026/test/v2026/types.proto) ·
+[Protobuf Edition 2026 announcement](https://protobuf.dev/news/2026-07-13/)
+
+Generate the C++ messages and Connect bindings from the repository checkout
+after installing the Linux source SDK.
+
+```sh
+deps="$PWD/build-source/deps"
+sdk="$PWD/build-source/install"
+out="$PWD/build-source/edition-2026"
+mkdir -p "$out"
+"$deps/bin/protoc" --proto_path=tests/proto2026 --proto_path="$deps/include" \
+  --cpp_out="$out" \
+  --plugin="protoc-gen-connect-cpp=$sdk/bin/protoc-gen-connect-cpp" \
+  --connect-cpp_out="$out" test/v2026/service.proto test/v2026/types.proto
+```
+
+Compile the generated `.pb.cc` and `.connect.cc` files and link the matching
+SDK. The fixture's client and handler live in `connectrpc::generated::test::v2026`.
+`EditionClient::Exchange` accepts `connectcpp_fixture::local::Local` and returns
+a response containing `connectcpp_fixture::payload::Imported`. Its procedure path is
+`/test.v2026.Edition/Exchange`, derived from the Protobuf package and service
+names. Connect HTTP uses `Connect-Protocol-Version: 1`.
+[Generated API](#generated-api) · [Connect protocol reference](https://connectrpc.com/docs/protocol/#unary-request)
+
+The Linux Full SDK passed generated unary round trips with binary Protobuf and
+JSON. The Linux Lite SDK passed the binary round trip. For Lite message
+generation, replace `--cpp_out="$out"` with `--cpp_out="lite:$out"` and link the
+matching Lite SDK. [Qualification test](../tests/edition_2026_test.cc) ·
+[Protobuf Lite](PROTOBUF_LITE.md)
+
+The source build's gRPC comparison harness also generates Edition 2026 bindings.
+It uses the first-party `protoc-gen-connectcpp-grpc` with `--grpc_out`, pairing
+the upstream gRPC 1.86.0 C++ emitter with Protobuf 37.0's C++ name resolution.
+The stock gRPC 1.86.0 `grpc_cpp_plugin` supports schemas through Edition 2024.
+[Comparison benchmark](../benchmarks/README.md)
 
 ## Protobuf 36 with a prebuilt runtime under ASan
 
